@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClipFetch</string>
+    <string name="hero_title">Save any public video to your phone.</string>
+    <string name="hero_subtitle">Paste a link from YouTube, Facebook, Instagram, TikTok, X, or 1,000+ other sites.</string>
+    <string name="hint_url">Paste video link here…</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_get_video">Get Video</string>
+    <string name="action_update">Update</string>
+    <string name="choose_quality">CHOOSE QUALITY</string>
+    <string name="default_status">Works directly on your phone · No size limit</string>
+    <string name="footer_note">Supports public, non-DRM media only. Please download only content you own or have permission to save.</string>
+    <string name="works_with">Works with: YouTube · Facebook · Instagram · TikTok · X · Reddit · +1,000 more</string>
+</resources>
