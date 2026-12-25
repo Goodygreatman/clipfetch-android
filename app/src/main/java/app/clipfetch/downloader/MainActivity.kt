@@ -18,6 +18,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import app.clipfetch.downloader.databinding.ActivityMainBinding
 import app.clipfetch.downloader.databinding.ItemPresetBinding
@@ -27,6 +29,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -86,8 +89,33 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        applySystemBarInsets()
+        observeEngineStatus()
         setupListeners()
         handleIncomingIntent(intent)
+    }
+
+    private fun applySystemBarInsets() {
+        // Prevent content from overlapping the status bar or gesture bar on Android 15/16 edge-to-edge
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootScroll) { view, windowInsets ->
+            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            windowInsets
+        }
+    }
+
+    private fun observeEngineStatus() {
+        val app = application as ClipFetchApp
+        lifecycleScope.launch {
+            app.engineUpdating.collectLatest { updating ->
+                binding.updateEngineBtn.isEnabled = !updating
+                binding.updateEngineBtn.text = if (updating) {
+                    "Updating…"
+                } else {
+                    getString(R.string.action_update) + " engine"
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -272,12 +300,60 @@ class MainActivity : AppCompatActivity() {
         imm?.hideSoftInputFromWindow(binding.urlInput.windowToken, 0)
     }
 
+    private fun buildBaseRequest(url: String): YoutubeDLRequest {
+        return YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+            addOption("--no-update")
+            addOption("--remote-components", "ejs:github")
+        }
+    }
+
+    private fun shouldRetryWithEngineUpdate(t: Throwable): Boolean {
+        val low = t.message.orEmpty().lowercase(Locale.ROOT)
+        return "older than 90 days" in low ||
+            "http error 403" in low ||
+            "unable to extract" in low ||
+            "nsig" in low ||
+            "signature" in low ||
+            "requested format is not available" in low ||
+            "sabr" in low
+    }
+
+    private fun extractRealErrorLine(raw: String): String {
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        // Always prioritize the actual ERROR: line over WARNING: notices
+        val errorLine = lines.lastOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+        if (errorLine != null) {
+            return errorLine.replace(Regex("""^ERROR:\s*(\[[^\]]+\]\s*)?""", RegexOption.IGNORE_CASE), "").trim()
+        }
+        // Drop any WARNING: lines and their indented continuation lines
+        val filtered = mutableListOf<String>()
+        var skippingWarning = false
+        for (line in raw.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("WARNING:", ignoreCase = true)) {
+                skippingWarning = true
+                continue
+            }
+            if (skippingWarning && (line.startsWith(" ") || line.startsWith("\t") || trimmed.startsWith("It is strongly") || trimmed.startsWith("Run \"yt-dlp") || trimmed.startsWith("update."))) {
+                continue
+            }
+            skippingWarning = false
+            filtered.add(trimmed)
+        }
+        return filtered.joinToString(" ").trim()
+    }
+
     private fun humanizeError(t: Throwable): String {
         val raw = t.message.orEmpty()
         val low = raw.lowercase(Locale.ROOT)
         return when {
             "drm" in low || "widevine" in low -> "This video is DRM-protected and can't be downloaded."
-            "private" in low || "login" in low || "sign in" in low || "cookies" in low ->
+            "sign in to confirm you" in low || "not a bot" in low ->
+                "YouTube asked for bot verification on this connection. Try switching between Wi-Fi/mobile data or tap Update engine and retry."
+            "private" in low || "login" in low || "members-only" in low || "cookies" in low ->
                 "This video is private or requires signing in. ClipFetch only supports public videos."
             "unsupported url" in low ->
                 "This link isn't supported yet. Make sure you copied a direct link to a video post or reel."
@@ -285,10 +361,12 @@ class MainActivity : AppCompatActivity() {
                 "This video is unavailable, deleted, or restricted."
             "429" in low || "rate limit" in low || "too many requests" in low ->
                 "This platform temporarily limited requests. Please wait a minute and try again."
-            "unknownhost" in low || "unable to resolve" in low || "network" in low ->
+            "http error 403" in low ->
+                "The video server blocked this request (403). Tap Update engine and try again."
+            "unknownhost" in low || "unable to resolve" in low || "network is unreachable" in low || "failed to connect" in low ->
                 "No internet connection or couldn't reach that website."
-            else -> raw.replace(Regex("""^ERROR:\s*(\[[^\]]+\]\s*)?"""), "").trim().take(200)
-                .ifBlank { "Couldn't read that video link. Make sure it's a public video." }
+            else -> extractRealErrorLine(raw).take(220)
+                .ifBlank { "Download failed. Tap Update engine in the top corner and try again." }
         }
     }
 
@@ -465,7 +543,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun fetchInfo(rawInput: String) {
+    private fun fetchInfo(rawInput: String, isRetryAfterUpdate: Boolean = false) {
         if (isFetching || isDownloading) return
         val extracted = extractFirstUrl(rawInput)
         val normalized = if (!extracted.startsWith("http://", true) && !extracted.startsWith("https://", true) && extracted.contains(".")) {
@@ -487,7 +565,7 @@ class MainActivity : AppCompatActivity() {
         binding.fetchBtn.isEnabled = false
         binding.resultCard.visibility = View.GONE
         binding.loadingCard.visibility = View.VISIBLE
-        binding.loadingText.text = "Fetching video details…"
+        binding.loadingText.text = if (isRetryAfterUpdate) "Retrying with updated engine…" else "Fetching video details…"
 
         val app = application as ClipFetchApp
         lifecycleScope.launch {
@@ -496,10 +574,9 @@ class MainActivity : AppCompatActivity() {
                     binding.loadingText.text = "Setting up engine (first run only)…"
                 }
                 app.engineReady.await().getOrThrow()
-                binding.loadingText.text = "Fetching video details…"
 
                 val info = withContext(Dispatchers.IO) {
-                    YoutubeDL.getInstance().getInfo(normalized)
+                    YoutubeDL.getInstance().getInfo(buildBaseRequest(normalized))
                 }
                 currentInfo = info
 
@@ -527,6 +604,16 @@ class MainActivity : AppCompatActivity() {
                 binding.loadingCard.visibility = View.GONE
                 binding.resultCard.visibility = View.VISIBLE
             } catch (t: Throwable) {
+                if (!isRetryAfterUpdate && shouldRetryWithEngineUpdate(t)) {
+                    binding.loadingText.text = "Updating engine & retrying…"
+                    val updated = runCatching { app.updateEngineIfNeeded(force = true) }.isSuccess
+                    if (updated) {
+                        isFetching = false
+                        binding.fetchBtn.isEnabled = true
+                        fetchInfo(normalized, isRetryAfterUpdate = true)
+                        return@launch
+                    }
+                }
                 binding.loadingCard.visibility = View.GONE
                 showError(humanizeError(t))
             } finally {
@@ -536,7 +623,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startDownload() {
+    private fun startDownload(isRetryAfterUpdate: Boolean = false) {
         val info = currentInfo ?: return
         val preset = selectedPreset ?: return
         if (isDownloading) return
@@ -547,7 +634,7 @@ class MainActivity : AppCompatActivity() {
         binding.downloadBtn.text = "Downloading…"
         binding.readyPanel.visibility = View.GONE
         binding.progressPanel.visibility = View.VISIBLE
-        binding.progressStatus.text = "Connecting…"
+        binding.progressStatus.text = if (isRetryAfterUpdate) "Retrying with updated engine…" else "Connecting…"
         binding.progressPct.text = "0%"
         binding.progressBar.progress = 0
         binding.progressStats.text = ""
@@ -561,8 +648,7 @@ class MainActivity : AppCompatActivity() {
                 app.engineReady.await().getOrThrow()
 
                 val saved = withContext(Dispatchers.IO) {
-                    val request = YoutubeDLRequest(url)
-                    request.addOption("--no-playlist")
+                    val request = buildBaseRequest(url)
                     request.addOption("-o", File(jobDir, "%(title).80B.%(ext)s").absolutePath)
 
                     if (preset.isAudio) {
@@ -614,6 +700,17 @@ class MainActivity : AppCompatActivity() {
                 binding.readyMeta.text = "${formatBytes(saved.sizeBytes)} · ${saved.folderLabel}/${saved.displayName}"
                 Toast.makeText(this@MainActivity, "Saved to ${saved.folderLabel}", Toast.LENGTH_SHORT).show()
             } catch (t: Throwable) {
+                jobDir.deleteRecursively()
+                if (!isRetryAfterUpdate && shouldRetryWithEngineUpdate(t)) {
+                    binding.progressStatus.text = "Updating engine…"
+                    val updated = runCatching { (application as ClipFetchApp).updateEngineIfNeeded(force = true) }.isSuccess
+                    if (updated) {
+                        isDownloading = false
+                        binding.downloadBtn.isEnabled = true
+                        startDownload(isRetryAfterUpdate = true)
+                        return@launch
+                    }
+                }
                 binding.progressPanel.visibility = View.GONE
                 showError(humanizeError(t))
             } finally {
@@ -626,15 +723,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateEngine() {
-        binding.updateEngineBtn.isEnabled = false
-        binding.updateEngineBtn.text = "Updating…"
         val app = application as ClipFetchApp
         lifecycleScope.launch {
             try {
-                app.engineReady.await().getOrThrow()
-                val status = withContext(Dispatchers.IO) {
-                    YoutubeDL.getInstance().updateYoutubeDL(this@MainActivity, YoutubeDL.UpdateChannel.STABLE)
-                }
+                val status = app.updateEngineIfNeeded(force = true)
                 val msg = when (status) {
                     YoutubeDL.UpdateStatus.DONE -> "Engine updated! Ready for the latest sites."
                     YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Engine is already up to date."
@@ -643,9 +735,6 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             } catch (t: Throwable) {
                 Toast.makeText(this@MainActivity, "Update failed: ${humanizeError(t)}", Toast.LENGTH_LONG).show()
-            } finally {
-                binding.updateEngineBtn.isEnabled = true
-                binding.updateEngineBtn.text = getString(R.string.action_update) + " engine"
             }
         }
     }

@@ -31,6 +31,13 @@ jobs:
           yes | "$SDK_MANAGER" --licenses >/dev/null || true
           "$SDK_MANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Bundle latest yt-dlp release
+        run: |
+          mkdir -p app/src/main/res/raw
+          curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o app/src/main/res/raw/ytdlp
+          head -c 20 app/src/main/res/raw/ytdlp | grep -q "python"
+          ls -lh app/src/main/res/raw/ytdlp
+
       - name: Set up Gradle 8.8
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -49,16 +56,18 @@ jobs:
           files: ClipFetch.apk
           name: "ClipFetch ${{ github.ref_name }} (Android)"
           body: |
-            Standalone Android APK with embedded `yt-dlp` and `FFmpeg`.
+            Standalone Android APK with up-to-date embedded `yt-dlp` and `FFmpeg`.
+
+            ### What's fixed in v1.1.0
+            - Bundles the latest **`yt-dlp` (`2026.12.12`)** right inside the APK (no more "older than 90 days" warning!)
+            - **Auto-updates `yt-dlp`** silently every 24 hours and auto-retries on outdated-extractor YouTube errors
+            - Passes `--no-warnings`, `--no-update`, and `--remote-components ejs:github` for smooth YouTube downloads
+            - Fixes error messages so the real error is always shown (never hidden behind warning text)
+            - Fixes Android 15/16 status bar overlap when scrolling
 
             ### Download & Install
+            > **Important:** Uninstall the older v1.0.0 first before installing v1.1.0 (because each GitHub Actions build uses a fresh signing key).
+
             1. Tap **ClipFetch.apk** below to download.
             2. Open the downloaded file on your phone to install (allow **Install unknown apps** if prompted).
             3. Copy any public video link from YouTube, Facebook, Instagram, TikTok, or X and tap **Paste** — or use **Share → ClipFetch**.
-
-            ### Details
-            - Runs directly on your Android phone — no server required & no 4 MB limit
-            - Saves directly to **Movies/ClipFetch** (Gallery) and **Music/ClipFetch**
-            - Built-in **Update engine** button
-            - Supports Android 7.0+ (`arm64-v8a` and `armeabi-v7a`)
-            - Public, non-DRM videos only
