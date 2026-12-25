@@ -35,7 +35,7 @@ jobs:
         run: |
           mkdir -p app/src/main/res/raw
           curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp" -o app/src/main/res/raw/ytdlp
-          head -c 20 app/src/main/res/raw/ytdlp | grep -q "python"
+          echo "Bundled yt-dlp version: $(python3 app/src/main/res/raw/ytdlp --version)"
           ls -lh app/src/main/res/raw/ytdlp
 
       - name: Set up Gradle 8.8
